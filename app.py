@@ -36,6 +36,27 @@ from cellcap.data.inventory import load_inventory, InventoryValidationError
 
 st.set_page_config(page_title='CellCap AI | Predictive RAN Capacity Intelligence',page_icon='📡',layout='wide',initial_sidebar_state='expanded')
 
+def render_compact_metric(container, label: str, value: str, accent: str = '#F4F8FF'):
+    """Render a fixed-height metric card with responsive single-line value text."""
+    safe_label = str(label).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    safe_value = str(value).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    length = len(safe_value)
+    font_size = 23 if length <= 10 else 20 if length <= 13 else 17 if length <= 17 else 14
+    container.markdown(f'''
+    <div style="height:112px;min-height:112px;max-height:112px;width:100%;
+                box-sizing:border-box;padding:16px 18px;border:1px solid #294B70;
+                border-radius:15px;background:linear-gradient(145deg,#102744,#0D2038);
+                display:flex;flex-direction:column;justify-content:center;overflow:hidden;
+                font-family:inherit;">
+      <div style="font-size:13px;line-height:1.2;color:#AFC5DD;white-space:nowrap;
+                  overflow:hidden;text-overflow:ellipsis;">{safe_label}</div>
+      <div style="font-size:{font_size}px;line-height:1.2;font-weight:500;color:{accent};
+                  white-space:nowrap;overflow:hidden;text-overflow:clip;margin-top:10px;
+                  letter-spacing:-0.35px;">{safe_value}</div>
+    </div>''', unsafe_allow_html=True)
+
+
+
 st.markdown("""
 <style>
 /* Keep all metric cards equal in height; shrink long values instead of wrapping. */
@@ -77,7 +98,8 @@ h1,h2,h3,h4,p,label,.stMarkdown{color:#E7F0FC}
 h1{font-size:2rem!important} h2{font-size:1.55rem!important} h3{font-size:1.2rem!important}
 [data-testid="stMetric"]{background:linear-gradient(145deg,#102744,#0D2038)!important;border:1px solid #294B70!important;border-radius:15px!important;padding:19px!important;min-height:112px!important}
 [data-testid="stMetricLabel"]{font-size:13px!important;color:#AFC5DD!important}
-[data-testid="stMetricValue"]{font-size:clamp(23px,2vw,32px)!important;color:#F4F8FF!important}
+[data-testid="stMetricValue"]{font-size:clamp(16px,1.45vw,24px)!important;color:#F4F8FF!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important}
+@media(max-width:1100px){[data-testid="stMetricValue"]{font-size:clamp(14px,1.2vw,19px)!important}}
 [data-testid="stPlotlyChart"]{background:#0D2038!important;border:1px solid #294B70!important;border-radius:16px!important;padding:12px!important;box-shadow:0 8px 26px #00000018}
 [data-testid="stDataFrame"]{border:1px solid #294B70!important;border-radius:12px!important;overflow:hidden!important}
 [data-testid="stVerticalBlockBorderWrapper"]{background:#0C1E34;border:1px solid #1B3858;border-radius:15px}
@@ -211,12 +233,30 @@ with tabs[0]:
     with left:
         counts=filtered.risk.value_counts().reindex(['High','Watch','Low'],fill_value=0).rename_axis('Risk').reset_index(name='Cells')
         fig=px.pie(counts,names='Risk',values='Cells',hole=.68,color='Risk',color_discrete_map={'High':'#F05D67','Watch':'#F3B64B','Low':'#21B78A'})
-        fig.update_layout(title='Network risk distribution',paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=350,legend_title='Risk')
+        fig.update_layout(
+            title='Network risk distribution', paper_bgcolor='#0D2038',
+            plot_bgcolor='#0D2038', font_color='#E7F0FC', height=350,
+            margin=dict(l=12, r=12, t=52, b=66),
+            legend=dict(
+                title='Risk', orientation='h', x=0.5, xanchor='center',
+                y=-0.18, yanchor='top', font=dict(size=11),
+                entrywidth=75, entrywidthmode='pixels'
+            )
+        )
         st.plotly_chart(fig,use_container_width=True)
     with right:
         fig=px.bar(filtered.sort_values('predicted_peak_bh_dl_prb_pct'),x='predicted_peak_bh_dl_prb_pct',y='cell_id',color='risk',orientation='h',color_discrete_map={'High':'#F05D67','Watch':'#F3B64B','Low':'#21B78A'},labels={'predicted_peak_bh_dl_prb_pct':'Forecast peak BH DL PRB (%)','cell_id':'Cell','risk':'Risk'})
         fig.add_vline(x=threshold,line_dash='dash',line_color='#F3B64B',annotation_text='Threshold')
-        fig.update_layout(title='Seven-day forecast peak by cell',paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=350,margin=dict(l=10,r=20,t=50,b=20))
+        fig.update_layout(
+            title='Seven-day forecast peak by cell', paper_bgcolor='#0D2038',
+            plot_bgcolor='#0D2038', font_color='#E7F0FC', height=390,
+            margin=dict(l=10, r=18, t=50, b=66),
+            legend=dict(
+                title='Risk', orientation='h', x=0.5, xanchor='center',
+                y=-0.18, yanchor='top', font=dict(size=11),
+                entrywidth=75, entrywidthmode='pixels'
+            )
+        )
         st.plotly_chart(fig,use_container_width=True)
     st.subheader('Priority cell register')
     cols=['cell_id','technology','risk','optimization_priority_score','optimization_priority','predicted_peak_bh_dl_prb_pct','forecast_congested_days','selected_model','validation_folds','holdout_mae_pp','holdout_bias_pp']
@@ -249,7 +289,7 @@ with tabs[1]:
                     spaced_labels.append(label)
                     spaced_values.append(p.loc[label].to_numpy())
             if group_number < len(ordered_cells)-1:
-                spaced_labels.append('\\u200b'*(group_number+1))
+                spaced_labels.append(chr(8203) * (group_number + 1))
                 spaced_values.append(np.full(len(p.columns),np.nan))
         if spaced_values:
             p=pd.DataFrame(spaced_values,index=spaced_labels,columns=p.columns)
@@ -330,7 +370,7 @@ with tabs[3]:
                       white-space:nowrap;">↑ {trend_delta}</div>
         </div>''', unsafe_allow_html=True)
         pm[3].metric('Holdout MAE', f"{pe['holdout_mae']:.2f} pp")
-        pm[4].metric('Selected model', pe['selected_model'])
+        render_compact_metric(pm[4], 'Selected model', pe['selected_model'])
         if predictive_result['first_risk_date'] is not None:
             st.warning(f"First forecast day at/above {threshold}%: {predictive_result['first_risk_date'].strftime('%Y-%m-%d')}")
         else:
