@@ -1,0 +1,1 @@
+"""CellCap AI engineering copilot."""
