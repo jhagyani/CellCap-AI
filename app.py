@@ -36,6 +36,32 @@ from cellcap.data.inventory import load_inventory, InventoryValidationError
 
 st.set_page_config(page_title='CellCap AI | Predictive RAN Capacity Intelligence',page_icon='📡',layout='wide',initial_sidebar_state='expanded')
 
+def render_plotly_chart(fig, **kwargs):
+    """Render Plotly charts with a consistent, unclipped responsive legend."""
+    # Keep traces and chart semantics unchanged; only normalize presentation.
+    has_legend = any(getattr(trace, 'showlegend', None) is not False for trace in fig.data)
+    current = fig.layout.margin.to_plotly_json() if fig.layout.margin else {}
+    margin = dict(
+        l=max(42, current.get('l') or 0),
+        r=max(24, current.get('r') or 0),
+        t=max(48, current.get('t') or 0),
+        b=max(82 if has_legend else 38, current.get('b') or 0)
+    )
+    layout_update = dict(margin=margin, autosize=True)
+    if has_legend:
+        layout_update['legend'] = dict(
+            orientation='h', x=0.5, xanchor='center',
+            y=-0.24, yanchor='top',
+            font=dict(size=10, color='#E7F0FC'),
+            bgcolor='rgba(13,32,56,0)',
+            borderwidth=0,
+            itemwidth=100
+        )
+    fig.update_layout(**layout_update)
+    render_plotly_chart(fig, use_container_width=True, **kwargs)
+
+
+
 def render_compact_metric(container, label: str, value: str, accent: str = '#F4F8FF'):
     """Render a fixed-height metric card with responsive single-line value text."""
     safe_label = str(label).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
@@ -243,7 +269,7 @@ with tabs[0]:
                 entrywidth=75, entrywidthmode='pixels'
             )
         )
-        st.plotly_chart(fig,use_container_width=True)
+        render_plotly_chart(fig,use_container_width=True)
     with right:
         fig=px.bar(filtered.sort_values('predicted_peak_bh_dl_prb_pct'),x='predicted_peak_bh_dl_prb_pct',y='cell_id',color='risk',orientation='h',color_discrete_map={'High':'#F05D67','Watch':'#F3B64B','Low':'#21B78A'},labels={'predicted_peak_bh_dl_prb_pct':'Forecast peak BH DL PRB (%)','cell_id':'Cell','risk':'Risk'})
         fig.add_vline(x=threshold,line_dash='dash',line_color='#F3B64B',annotation_text='Threshold')
@@ -257,7 +283,7 @@ with tabs[0]:
                 entrywidth=75, entrywidthmode='pixels'
             )
         )
-        st.plotly_chart(fig,use_container_width=True)
+        render_plotly_chart(fig,use_container_width=True)
     st.subheader('Priority cell register')
     cols=['cell_id','technology','risk','optimization_priority_score','optimization_priority','predicted_peak_bh_dl_prb_pct','forecast_congested_days','selected_model','validation_folds','holdout_mae_pp','holdout_bias_pp']
     st.dataframe(filtered[cols].rename(columns={'predicted_peak_bh_dl_prb_pct':'Forecast peak PRB %','optimization_priority_score':'Priority score (0–100)','optimization_priority':'Optimization priority','forecast_congested_days':'Days over threshold','validation_folds':'Validation folds','holdout_mae_pp':'Holdout MAE (pp)','holdout_bias_pp':'Holdout bias (pp)'}),use_container_width=True,hide_index=True)
@@ -282,20 +308,33 @@ with tabs[1]:
         spaced_labels=[]
         ordered_cells=sorted(h.cell_id.astype(str).unique().tolist())
         for group_number,cid in enumerate(ordered_cells):
-            cell_frame=h[h.cell_id.astype(str)==cid].sort_values('hour')
-            labels=(cell_frame.cell_id.astype(str)+' · '+cell_frame.hour.astype(int).astype(str).str.zfill(2)+':00').drop_duplicates().tolist()
+            # Reserve one row for every clock hour (00:00–23:00), even when
+            # a cell has missing source observations; missing measurements remain blank.
+            labels=[f'{cid} · {hour:02d}:00' for hour in range(24)]
             for label in labels:
+                spaced_labels.append(label)
                 if label in p.index:
-                    spaced_labels.append(label)
                     spaced_values.append(p.loc[label].to_numpy())
+                else:
+                    spaced_values.append(np.full(len(p.columns),np.nan))
             if group_number < len(ordered_cells)-1:
                 spaced_labels.append(chr(8203) * (group_number + 1))
                 spaced_values.append(np.full(len(p.columns),np.nan))
         if spaced_values:
             p=pd.DataFrame(spaced_values,index=spaced_labels,columns=p.columns)
+        heatmap_ticktext = ['' if str(label).strip(chr(8203)) == '' else str(label) for label in p.index]
         fig=px.imshow(p,aspect='auto',color_continuous_scale=[[0,'#102B49'],[.5,'#E3A43B'],[1,'#D94755']],zmin=0,zmax=100,labels={'x':'Date','y':'Cell · hour','color':'DL PRB %'})
-        fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=max(430,min(950,20*len(p)+150)))
-        st.plotly_chart(fig,use_container_width=True)
+        # Explicit category ticks prevent Plotly from silently thinning hourly labels.
+        # Allocate enough vertical space for every hourly observation and cell separator.
+        fig.update_yaxes(
+            tickmode='array', tickvals=list(p.index), ticktext=heatmap_ticktext,
+            automargin=True, tickfont=dict(size=10), categoryorder='array',
+            categoryarray=list(p.index)
+        )
+        fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',
+                          height=max(620,min(5200,19*len(p)+180)),
+                          margin=dict(l=145,r=35,t=45,b=85))
+        render_plotly_chart(fig,use_container_width=True)
     else: st.info('Select at least one cell to render the heatmap.')
     st.caption('Heatmap shows observed hourly DL PRB. It is not a forecast.')
 
@@ -315,18 +354,18 @@ with tabs[2]:
     fig.add_trace(go.Scatter(x=fc.date,y=fc.predicted_bh_dl_prb_pct,name='Forecast BH DL PRB',line=dict(color='#F3A847',width=3,dash='dash'),mode='lines+markers'))
     fig.add_hline(y=threshold,line_dash='dot',line_color='#F05D67',annotation_text='Screening threshold')
     fig.update_layout(title=f'{cell} | Observed history and seven-day forecast',yaxis_title='DL PRB (%)',paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=430,legend=dict(orientation='h',y=-.22))
-    st.plotly_chart(fig,use_container_width=True)
+    render_plotly_chart(fig,use_container_width=True)
     a,b=st.columns(2)
     with a:
         fig=px.line(g,x='date',y='bh_dl_traffic_gb',title='Busy-hour DL traffic',labels={'date':'Date','bh_dl_traffic_gb':'Traffic (GB)'})
-        fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=310);st.plotly_chart(fig,use_container_width=True)
+        fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=310);render_plotly_chart(fig,use_container_width=True)
     with b:
         fig=px.line(g,x='date',y='bh_dl_throughput_mbps',title='Busy-hour DL user throughput',labels={'date':'Date','bh_dl_throughput_mbps':'Throughput (Mbps)'})
-        fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=310);st.plotly_chart(fig,use_container_width=True)
+        fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=310);render_plotly_chart(fig,use_container_width=True)
     st.markdown('**Model validation comparison**')
     mdf=pd.DataFrame([{'Model':k,'Rolling validation MAE (pp)':v} for k,v in ev['validation_mae'].items()]).dropna().sort_values('Rolling validation MAE (pp)')
     fig=px.bar(mdf,x='Rolling validation MAE (pp)',y='Model',orientation='h',text_auto='.2f',title='Lower is better')
-    fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=300);st.plotly_chart(fig,use_container_width=True)
+    fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=300);render_plotly_chart(fig,use_container_width=True)
     st.caption(f"Final untouched holdout: MAE {ev['holdout_mae']:.2f} pp · RMSE {ev['holdout_rmse']:.2f} pp · Bias {ev['holdout_bias_pp']:+.2f} pp. Model selection used {ev['validation_folds']} chronological validation window(s); the final holdout was not used to select the model.")
     model_rows=[{'Model':name,'Validation MAE (pp)':m['mae'],'Validation RMSE (pp)':m['rmse'],'Mean bias (pp)':m['bias_pp'],'Folds':m['folds'],'Observations':m['observations']} for name,m in ev['model_metrics'].items()]
     st.dataframe(pd.DataFrame(model_rows).sort_values('Validation MAE (pp)'),use_container_width=True,hide_index=True)
@@ -387,7 +426,7 @@ with tabs[3]:
         if axis_max-axis_min < 10:
             midpoint=(axis_max+axis_min)/2; axis_min,axis_max=max(0.0,midpoint-5),min(100.0,midpoint+5)
         figp.update_layout(title=f'{predictive_cell} · {predictive_horizon}-day predictive outlook', yaxis_title='Busy-hour DL PRB (%)', yaxis=dict(range=[axis_min,axis_max],autorange=False), paper_bgcolor='#0D2038', plot_bgcolor='#0D2038', font_color='#E7F0FC', height=440, legend=dict(orientation='h', y=-.22))
-        st.plotly_chart(figp, use_container_width=True)
+        render_plotly_chart(figp, use_container_width=True)
         st.markdown('**Horizon-specific model validation**')
         model_frame = pd.DataFrame([{'Model': name, 'Validation MAE (pp)': m['mae'], 'Validation RMSE (pp)': m['rmse'], 'Mean bias (pp)': m['bias_pp'], 'Folds': m['folds']} for name,m in pe['model_metrics'].items()])
         st.dataframe(model_frame.sort_values('Validation MAE (pp)'), use_container_width=True, hide_index=True)
@@ -417,7 +456,7 @@ with tabs[3]:
             fn.add_trace(go.Scatter(x=nd.date,y=nd['Cells at/above threshold'],name='Cells at/above threshold',mode='lines+markers',line=dict(color='#F05D67',width=3)))
             fn.add_trace(go.Scatter(x=nd.date,y=nd['Cells forecast'],name='Cells evaluated',mode='lines',line=dict(color='#55A9F5',dash='dot')))
             fn.update_layout(title=f'Network forecast congestion exposure · {network_horizon} days',xaxis_title='Forecast date',yaxis_title='Number of cells',yaxis=dict(rangemode='tozero',dtick=1 if ns['cells_evaluated']<=20 else None),paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=390,legend=dict(orientation='h',y=-.22))
-            st.plotly_chart(fn,use_container_width=True)
+            render_plotly_chart(fn,use_container_width=True)
             st.markdown('**Network-wide cell risk register**'); st.dataframe(nr['register'],use_container_width=True,hide_index=True)
             st.download_button('Download network predictive risk register (CSV)',nr['register'].to_csv(index=False).encode(),file_name=f'CellCap_Network_Predictive_Risk_{network_horizon}day.csv',mime='text/csv')
             st.markdown('**Daily network exposure register**'); st.dataframe(nd,use_container_width=True,hide_index=True)
@@ -637,7 +676,7 @@ with tabs[3]:
                                 chart.add_trace(go.Scatter(x=curve['date'],y=curve[scenario_name],name=scenario_name,line=dict(dash='dash')))
                             chart.add_hline(y=float(threshold),line_dash='dot',annotation_text='Screening threshold')
                             chart.update_layout(title=f'{scenario_cell} · intervention sensitivity comparison',xaxis_title='Forecast date',yaxis_title='Estimated DL PRB (%)',height=390,margin=dict(l=20,r=20,t=55,b=20),legend=dict(orientation='h',y=-0.25))
-                            st.plotly_chart(chart,use_container_width=True)
+                            render_plotly_chart(chart,use_container_width=True)
                             st.markdown('**Scenario comparison register**')
                             st.dataframe(comparison['register'],use_container_width=True,hide_index=True)
                             st.download_button('Download intervention comparison (CSV)',comparison['register'].to_csv(index=False).encode('utf-8'),file_name=f'CellCap_{scenario_cell}_Intervention_Comparison.csv',mime='text/csv')
@@ -864,7 +903,7 @@ with tabs[5]:
                                  title='Estimated effective capacity uplift by cell',
                                  color_discrete_map={'Critical':'#D94755','Gap identified':'#E3A43B','Within target':'#28A879'})
                     fig.update_layout(paper_bgcolor='#0D2038', plot_bgcolor='#0D2038', font_color='#E7F0FC', height=max(330, 42*len(gap_chart)))
-                    st.plotly_chart(fig, use_container_width=True)
+                    render_plotly_chart(fig, use_container_width=True)
                 st.download_button('Download capacity gap register (CSV)', capacity_gap['detail'].to_csv(index=False).encode(),
                                    file_name='CellCap_Capacity_Gap_Register.csv', mime='text/csv')
                 st.info('Interpretation: uplift = max(0, forecast peak PRB ÷ target PRB − 1). Estimated additional busy-hour traffic headroom scales the latest observed busy-hour traffic by the same ratio. Validate carrier bandwidth, spectrum, MIMO, scheduler efficiency, radio conditions and vendor counters before translating this screening estimate into an actual capacity action.')
@@ -966,7 +1005,7 @@ with tabs[5]:
                             fill='toself', fillcolor=sector_fill,
                             line=dict(color=sector_line,width=1.5),
                             showlegend=False, hoverinfo='text', text=sector_hover))
-                fig_geo.add_trace(go.Scattergeo(lon=map_cells['Longitude'],lat=map_cells['Latitude'],text=map_cells['Map label']+'<br>Azimuth: '+map_cells['Azimuth_deg'].fillna(-1).astype(str)+'°',customdata=map_cells[['Cell_ID','Site_ID','Technology','Band','Operational_Status','Map priority']],mode='markers+text',textposition='top center',marker=dict(size=(map_cells['Forecast peak PRB (%)'].fillna(0).clip(0,100).div(100).mul(20).add(9) if color_by == 'Forecast peak PRB (%)' else 13),color=(pd.to_numeric(map_cells[color_by],errors='coerce') if color_by == 'Forecast peak PRB (%)' else map_cells[color_by].astype(str).map({v:i for i,v in enumerate(map_cells[color_by].astype(str).unique())})),colorscale=('RdYlGn_r' if color_by == 'Forecast peak PRB (%)' else 'Turbo'),showscale=(color_by == 'Forecast peak PRB (%)'),colorbar=dict(title='Forecast PRB (%)') if color_by == 'Forecast peak PRB (%)' else None,line=dict(width=1,color='#EAF3FC')),name='Cells',hovertemplate='<b>%{customdata[0]}</b><br>Site: %{customdata[1]}<br>Technology: %{customdata[2]}<br>Band: %{customdata[3]}<br>Status: %{customdata[4]}<br>Priority: %{customdata[5]}<extra></extra>'))
+                fig_geo.add_trace(go.Scattergeo(lon=map_cells['Longitude'],lat=map_cells['Latitude'],text=map_cells['Map label']+'<br>Azimuth: '+map_cells['Azimuth_deg'].fillna(-1).astype(str)+'°',customdata=map_cells[['Cell_ID','Site_ID','Technology','Band','Operational_Status','Map priority']],mode='markers+text',textposition='top center',marker=dict(size=(map_cells['Forecast peak PRB (%)'].fillna(0).clip(0,100).div(100).mul(20).add(9) if color_by == 'Forecast peak PRB (%)' else 13),color=(pd.to_numeric(map_cells[color_by],errors='coerce') if color_by == 'Forecast peak PRB (%)' else map_cells[color_by].astype(str).map({v:i for i,v in enumerate(map_cells[color_by].astype(str).unique())})),colorscale=('RdYlGn_r' if color_by == 'Forecast peak PRB (%)' else 'Turbo'),showscale=(color_by == 'Forecast peak PRB (%)'),colorbar=dict(title='Forecast PRB (%)') if color_by == 'Forecast peak PRB (%)' else None,line=dict(width=1,color='#EAF3FC')),name='Cells',showlegend=False,hovertemplate='<b>%{customdata[0]}</b><br>Site: %{customdata[1]}<br>Technology: %{customdata[2]}<br>Band: %{customdata[3]}<br>Status: %{customdata[4]}<br>Priority: %{customdata[5]}<extra></extra>'))
                 # Use a directional sector glyph rather than a generic circle in the cell legend.
                 # The legend glyph is schematic; the actual filled wedges above carry per-cell PRB colours.
                 if show_sectors and map_cells['Azimuth_available'].any():
@@ -979,7 +1018,7 @@ with tabs[5]:
                 fig_geo.add_trace(go.Scattergeo(lon=geo['sites']['Longitude'],lat=geo['sites']['Latitude'],text=geo['sites']['Site_ID'],mode='markers',marker=dict(size=8,symbol='square',color='#5EEAD4',line=dict(width=1,color='#07213A')),name='Sites',hovertemplate='Site %{text}<extra></extra>'))
                 fig_geo.update_geos(fitbounds='locations',visible=True, showcountries=False,showland=True,landcolor='#102744',showocean=True,oceancolor='#071426',showlakes=True,lakecolor='#071426',showcoastlines=False,projection_type='mercator')
                 fig_geo.update_layout(height=560,margin=dict(l=0,r=0,t=20,b=0),paper_bgcolor='#0D2038',font_color='#E7F0FC',legend=dict(orientation='h',y=1.02),geo_bgcolor='#071426')
-                st.plotly_chart(fig_geo,use_container_width=True)
+                render_plotly_chart(fig_geo,use_container_width=True)
                 # Great-circle distances and directional neighbor geometry.
                 from cellcap.analytics.geospatial import haversine_km, circular_angle_difference
                 site_dist = []
@@ -1069,13 +1108,13 @@ with tabs[5]:
                            color_discrete_map={'High':'#D94755','Watch':'#E3A43B','Low':'#28A879'})
                 fig.add_hline(y=threshold,line_dash='dot',line_color='#F05D67')
                 fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=360)
-                st.plotly_chart(fig,use_container_width=True)
+                render_plotly_chart(fig,use_container_width=True)
             with right:
                 rdf=pd.DataFrame({'Risk':['High','Watch','Low'],'Cells':[sm['high_risk'],sm['watch'],sm['low']]})
                 fig=px.pie(rdf,names='Risk',values='Cells',hole=.58,color='Risk',title='Cluster risk composition',
                            color_discrete_map={'High':'#D94755','Watch':'#E3A43B','Low':'#28A879'})
                 fig.update_layout(paper_bgcolor='#0D2038',font_color='#E7F0FC',height=360)
-                st.plotly_chart(fig,use_container_width=True)
+                render_plotly_chart(fig,use_container_width=True)
             st.markdown('#### Network-wide optimization sensitivity')
             st.caption('First-order sensitivity applied independently to each cell; not a traffic-routing or neighbor-load-transfer simulator.')
             a,b,c=st.columns(3)
@@ -1092,7 +1131,7 @@ with tabs[5]:
                 fig=px.bar(scenario,x='Cell ID',y=['Baseline forecast peak PRB (%)','Scenario peak PRB (%)'],barmode='group',title='Baseline versus scenario')
                 fig.add_hline(y=threshold,line_dash='dot',line_color='#F05D67')
                 fig.update_layout(paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=360)
-                st.plotly_chart(fig,use_container_width=True)
+                render_plotly_chart(fig,use_container_width=True)
                 st.dataframe(scenario,use_container_width=True,hide_index=True)
                 st.download_button('Download cluster scenario (CSV)',scenario.to_csv(index=False).encode(),file_name='CellCap_Cluster_Scenario.csv',mime='text/csv')
             st.markdown('#### Optimization attention queue')
@@ -1170,7 +1209,7 @@ with tabs[7]:
     fig.add_trace(go.Scatter(x=scenario.date,y=scenario.scenario_prb_pct,name='Scenario PRB',line=dict(color='#F3A847',width=3,dash='dash')))
     fig.add_hline(y=threshold,line_dash='dot',line_color='#F05D67')
     fig.update_layout(title='First-order capacity sensitivity scenario',yaxis_title='Estimated DL PRB (%)',paper_bgcolor='#0D2038',plot_bgcolor='#0D2038',font_color='#E7F0FC',height=390)
-    st.plotly_chart(fig,use_container_width=True)
+    render_plotly_chart(fig,use_container_width=True)
     k1,k2,k3=st.columns(3)
     k1.metric('Baseline peak',f'{fc.predicted_bh_dl_prb_pct.max():.1f}%')
     k2.metric('Scenario peak',f'{scenario.scenario_prb_pct.max():.1f}%',delta=f'{scenario.scenario_prb_pct.max()-fc.predicted_bh_dl_prb_pct.max():+.1f} pp',delta_color='inverse')
