@@ -58,7 +58,9 @@ def render_plotly_chart(fig, **kwargs):
             itemwidth=100
         )
     fig.update_layout(**layout_update)
-    render_plotly_chart(fig, use_container_width=True, **kwargs)
+    # Delegate to Streamlit's renderer. Do not call this wrapper recursively.
+    container_width = kwargs.pop('use_container_width', True)
+    st.plotly_chart(fig, use_container_width=container_width, **kwargs)
 
 
 
